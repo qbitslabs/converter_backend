@@ -20,6 +20,11 @@ class SmtpMailer implements Mailer {
       secure: config.smtp.secure,
       auth: config.smtp.user ? { user: config.smtp.user, pass: config.smtp.pass } : undefined,
       requireTLS: !config.smtp.secure && (config.isProduction || config.smtp.host === "smtp.gmail.com"),
+      // Nodemailer's defaults wait 2 minutes. The admin client gives up at 20s, so a blocked
+      // SMTP port (Render free tier blocks 465/587) surfaced as a generic timeout.
+      connectionTimeout: 8_000,
+      greetingTimeout: 8_000,
+      socketTimeout: 20_000,
     });
   }
 
