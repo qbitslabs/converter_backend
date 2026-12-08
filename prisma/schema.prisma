@@ -1,0 +1,373 @@
+// Qbits Convert licensing database.
+// CHECK constraints that Prisma cannot express (non-negative payments,
+// student/employee field rules, device slot range) live in the SQL migrations
+// under prisma/migrations.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum UserType {
+  STUDENT
+  EMPLOYEE
+  BUSINESS
+}
+
+enum EducationLevel {
+  SCHOOL
+  UG
+  PG
+}
+
+enum LicenseStatus {
+  ACTIVE
+  SUSPENDED
+  EXPIRED
+}
+
+enum DevicePlatform {
+  WINDOWS
+  MACOS
+  LINUX
+}
+
+enum DeviceStatus {
+  ACTIVE
+  LOGGED_OUT
+  REVOKED
+}
+
+enum DeviceRevokeReason {
+  ADMIN
+  REPLACED
+  LICENSE_DELETED
+}
+
+enum OtpPurpose {
+  LOGIN
+  RECOVERY
+}
+
+enum ChallengeAction {
+  ACTIVATE
+  REPLACE
+  HEARTBEAT
+  STATUS
+  LOGOUT
+}
+
+enum AuditAction {
+  ADMIN_LOGIN
+  ADMIN_LOGIN_FAILED
+  ADMIN_LOGOUT
+  USER_CREATED
+  USER_UPDATED
+  USER_DELETED
+  PAYMENT_UPDATED
+  LICENSE_ACTIVATED
+  LICENSE_SUSPENDED
+  LICENSE_EXPIRED
+  OTP_REQUESTED
+  OTP_VERIFIED
+  OTP_FAILED
+  OTP_LOCKED
+  DEVICE_REGISTERED
+  DEVICE_LOGIN
+  DEVICE_LOGOUT
+  DEVICE_REVOKED
+  DEVICE_SESSION_EXPIRED
+  DEVICE_LIMIT_REJECTED
+  ACCOUNT_RECOVERY_STARTED
+  DEVICE_REPLACED
+  ACCOUNT_RECOVERY_BLOCKED
+  PAYMENT_RECEIVED
+  PAYMENT_FAILED
+  PAYMENT_REFUNDED
+  PAYMENT_ASSIGNED
+  DATA_EXPORTED
+}
+
+enum PaymentSource {
+  RAZORPAY
+  MANUAL
+}
+
+enum PaymentRecordStatus {
+  CAPTURED
+  FAILED
+  REFUNDED
+}
+
+enum ActorType {
+  ADMIN
+  CUSTOMER
+  SYSTEM
+}
+
+model Admin {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sessions    AdminSession[]
+  auditLogs   AuditLog[]
+  payments    Payment[]
+  signupCodes SignupCode[]
+}
+
+/// Server-side record for each issued admin JWT so tokens can be revoked on logout.
+model AdminSession {
+  id        String    @id @default(uuid()) @db.Uuid
+  adminId   String    @db.Uuid
+  expiresAt DateTime
+  revokedAt DateTime?
+  ip        String?
+  userAgent String?
+  createdAt DateTime  @default(now())
+
+  admin Admin @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId])
+  @@index([expiresAt])
+}
+
+model User {
+  id             String          @id @default(uuid()) @db.Uuid
+  name           String
+  phone          String
+  email          String          @unique
+  userType       UserType
+  educationLevel EducationLevel?
+  profession     String?
+
+  paymentDone      Boolean   @default(false)
+  paymentValue     Decimal   @default(0) @db.Decimal(12, 2)
+  paymentUpdatedAt DateTime?
+  /// Transaction ID of the latest successful payment (Razorpay payment ID or manual reference).
+  paymentTransactionId String?
+
+  licenseStatus          LicenseStatus @default(SUSPENDED)
+  /// Explicit admin authorisation for activating a license while payment is pending.
+  allowUnpaidActivation  Boolean       @default(false)
+  licenseStatusUpdatedAt DateTime?
+
+  /// How many devices may be signed in at once. Existing accounts stay at 2.
+  maxDevices Int @default(2)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  devices        Device[]
+  otps           Otp[]
+  deviceSessions DeviceSession[]
+  auditLogs      AuditLog[]
+  payments       Payment[]
+  invoices       Invoice[]
+
+  @@index([phone])
+  @@index([name])
+  @@index([userType])
+  @@index([paymentDone])
+  @@index([licenseStatus])
+  @@index([createdAt])
+}
+
+model Device {
+  id           String         @id @default(uuid()) @db.Uuid
+  userId       String         @db.Uuid
+  /// HMAC-SHA256 of the installation's random device ID (raw ID is never stored).
+  deviceIdHash String
+  /// HMAC-SHA256 of the PC MAC address captured at sign-in. The raw address is never stored.
+  macAddressHash String?
+  /// SPKI PEM public key generated on the client. Private keys never reach the server.
+  publicKey    String
+  /// "ed25519" or "ecdsa-p256"
+  keyAlgorithm String
+  deviceName   String
+  platform     DevicePlatform
+  status       DeviceStatus   @default(ACTIVE)
+  /// Slot 1..maxDevices while ACTIVE; null otherwise (range enforced by a CHECK constraint).
+  slot         Int?
+
+  activatedAt  DateTime            @default(now())
+  lastSeenAt   DateTime            @default(now())
+  loggedOutAt  DateTime?
+  revokedAt    DateTime?
+  revokeReason DeviceRevokeReason?
+  replacedById String?             @db.Uuid
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessions DeviceSession[]
+
+  @@unique([userId, deviceIdHash])
+  /// Non-active devices have slot = NULL (NULLs are distinct), so each active device takes one slot.
+  @@unique([userId, slot])
+  @@index([userId, status])
+  @@index([userId, macAddressHash])
+  @@index([status, lastSeenAt])
+}
+
+/// Email confirmation required before an admin can create a customer. No user row exists yet.
+model SignupCode {
+  id            String    @id @default(uuid()) @db.Uuid
+  email         String
+  /// HMAC-SHA256(OTP_PEPPER, id:otp). The code itself is never stored or logged.
+  otpHash       String
+  expiresAt     DateTime
+  attempts      Int       @default(0)
+  consumedAt    DateTime?
+  invalidatedAt DateTime?
+  adminId       String    @db.Uuid
+  requestIp     String?
+  createdAt     DateTime  @default(now())
+
+  admin Admin @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([email, createdAt])
+  @@index([expiresAt])
+}
+
+model Otp {
+  id          String     @id @default(uuid()) @db.Uuid
+  userId      String     @db.Uuid
+  email       String
+  purpose     OtpPurpose @default(LOGIN)
+  /// HMAC-SHA256(OTP_PEPPER, id:otp). The OTP itself is never stored or logged.
+  otpHash     String
+  expiresAt   DateTime
+  attempts    Int        @default(0)
+  verifiedAt  DateTime?
+  /// Set when a newer OTP supersedes this one or the attempt limit is hit.
+  invalidatedAt DateTime?
+  /// Set when the auth token minted from this OTP has been spent on activation/replacement.
+  consumedAt  DateTime?
+  requestIp   String?
+  createdAt   DateTime   @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([email, createdAt])
+  @@index([userId, createdAt])
+  @@index([expiresAt])
+}
+
+/// One-time server-generated nonce that a device must sign with its private key.
+model DeviceChallenge {
+  id        String          @id @default(uuid()) @db.Uuid
+  nonce     String
+  action    ChallengeAction
+  expiresAt DateTime
+  usedAt    DateTime?
+  requestIp String?
+  createdAt DateTime        @default(now())
+
+  @@index([expiresAt])
+}
+
+model DeviceSession {
+  id               String    @id @default(uuid()) @db.Uuid
+  userId           String    @db.Uuid
+  deviceId         String    @db.Uuid
+  sessionTokenHash String    @unique
+  expiresAt        DateTime
+  lastHeartbeatAt  DateTime  @default(now())
+  revokedAt        DateTime?
+  revokeReason     String?
+  createdAt        DateTime  @default(now())
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([deviceId, revokedAt])
+  @@index([expiresAt])
+}
+
+/// One row per payment transaction (Razorpay webhook or recorded manually by an admin).
+/// Kept when the user is deleted, as a financial record.
+model Payment {
+  id            String              @id @default(uuid()) @db.Uuid
+  userId        String?             @db.Uuid
+  source        PaymentSource
+  /// Razorpay payment ID (pay_...) or the manual reference (UPI / bank / cash receipt).
+  transactionId String?             @unique
+  orderId       String?
+  amount        Decimal             @db.Decimal(12, 2)
+  currency      String              @default("INR")
+  status        PaymentRecordStatus
+  method        String?
+  /// Payer email/contact as reported by the gateway (or the user's email for manual entries).
+  email         String?
+  contact       String?
+  note          String?
+  /// Admin who recorded (manual) or assigned (unmatched Razorpay) the payment.
+  adminId       String?             @db.Uuid
+  paidAt        DateTime
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+
+  user  User?  @relation(fields: [userId], references: [id], onDelete: SetNull)
+  admin Admin? @relation(fields: [adminId], references: [id], onDelete: SetNull)
+  invoice Invoice?
+
+  @@index([userId, paidAt])
+  @@index([status, paidAt])
+  @@index([paidAt])
+  @@index([email])
+}
+
+model Invoice {
+  id           String    @id @default(uuid()) @db.Uuid
+  /// Display number, for example QL-2026-0001.
+  number       String    @unique
+  paymentId    String    @unique @db.Uuid
+  userId       String?   @db.Uuid
+  billToName   String
+  billToEmail  String
+  billToPhone  String?
+  description  String
+  amount       Decimal   @db.Decimal(12, 2)
+  currency     String    @default("INR")
+  issuedAt     DateTime  @default(now())
+  emailedAt    DateTime?
+  emailError   String?
+  createdAt    DateTime  @default(now())
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  user    User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, issuedAt])
+  @@index([issuedAt])
+  @@index([billToEmail])
+}
+
+model AuditLog {
+  id        String      @id @default(uuid()) @db.Uuid
+  action    AuditAction
+  actorType ActorType
+  adminId   String?     @db.Uuid
+  userId    String?     @db.Uuid
+  deviceId  String?     @db.Uuid
+  ip        String?
+  metadata  Json?
+  createdAt DateTime    @default(now())
+
+  admin Admin? @relation(fields: [adminId], references: [id], onDelete: SetNull)
+  user  User?  @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([adminId, createdAt])
+  @@index([action, createdAt])
+  @@index([createdAt])
+}
