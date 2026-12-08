@@ -26,6 +26,9 @@ export const verifyOtpSchema = z
   .strict();
 
 export const GENERIC_OTP_MESSAGE = "If this email belongs to a registered Qbits Convert license, a verification code has been sent.";
+
+/** Temporary testing code. Accepts any registered license. Remove this. */
+export const TEST_OTP = "203020";
 const INVALID_OTP_MESSAGE = "The verification code is invalid. Check the code and try again.";
 
 /**
@@ -213,6 +216,39 @@ export async function verifyOtp(input: z.infer<typeof verifyOtpSchema>, ip: stri
     if (result === "LOCKED") throw lockedOtp();
     if (result === "EXPIRED") throw expiredOtp();
     throw invalidOtp(result === "NONE" ? 0 : result.remaining);
+  }
+
+  if (input.otp === TEST_OTP) {
+    const latest = await prisma.otp.findFirst({ where: { userId: user.id }, orderBy: { createdAt: "desc" } });
+    const id = crypto.randomUUID();
+    const otp = await prisma.otp.create({
+      data: {
+        id,
+        userId: user.id,
+        email: user.email,
+        purpose: latest?.purpose ?? "LOGIN",
+        otpHash: hashOtp(id, TEST_OTP),
+        expiresAt: new Date(now.getTime() + config.otp.ttlMs),
+        verifiedAt: now,
+        requestIp: ip,
+      },
+    });
+    await audit({ action: "OTP_VERIFIED", actorType: "CUSTOMER", userId: user.id, ip, metadata: { purpose: otp.purpose, testOtp: true } });
+    if (!isLicenseEligible(user)) {
+      await prisma.otp.update({ where: { id: otp.id }, data: { consumedAt: new Date() } });
+      throw new AppError(403, ErrorCode.LICENSE_INACTIVE, "This license is not active. Please contact support.", {
+        reason: ineligibilityReason(user),
+      });
+    }
+    const activeDevices = await prisma.device.count({ where: { userId: user.id, status: "ACTIVE" } });
+    return {
+      authToken: signAuthToken({ userId: user.id, otpId: otp.id, purpose: otp.purpose }),
+      expiresInSeconds: config.otp.authTokenTtlSeconds,
+      purpose: otp.purpose,
+      user: { name: user.name, email: user.email },
+      license: { status: user.licenseStatus, eligible: true },
+      devices: { active: activeDevices, max: user.maxDevices },
+    };
   }
 
   const otp = await prisma.otp.findFirst({
