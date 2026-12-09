@@ -57,21 +57,41 @@ Set `DATABASE_URL` to the pooled connection string (port 6543, append
 `?pgbouncer=true`) and `DIRECT_URL` to the direct connection (port 5432), then run
 `npm run db:deploy` and `npm run db:seed`.
 
-## SMTP
+## Email
 
-OTP and device-replacement emails are sent with Nodemailer:
+OTP generation and verification stay in this service. Outbound email is sent
+by the standalone Vercel mailer (`POST {MAILER_URL}/api/send`). This process
+does not open an SMTP connection when the remote mailer is configured.
+
+Set these on Render:
+
+```env
+MAILER_URL=https://qbits-mailer.vercel.app
+MAILER_API_KEY=<same value as the Vercel mailer project>
+SUPPORT_EMAIL=support@qbitslabs.com
+```
+
+`MAILER_URL` and `MAILER_API_KEY` are required in production. `SMTP_*` is not.
+`MAIL_FROM` is applied by the Vercel mailer, not by this service.
+`SUPPORT_EMAIL` is still used in the templates built here.
+
+On startup the server polls `GET {MAILER_URL}/api/health` every 10 minutes.
+That check is monitoring only. It does not send mail and it does not warm SMTP.
+
+Local development can keep using Gmail SMTP when `MAILER_URL` or
+`MAILER_API_KEY` is unset:
 
 | Variable | Example |
 | --- | --- |
-| `SMTP_HOST` | `smtp.gmail.com`, `smtp.sendgrid.net`, `email-smtp.ap-south-1.amazonaws.com` |
+| `SMTP_HOST` | `smtp.gmail.com` |
 | `SMTP_PORT` | `587` (STARTTLS) or `465` (TLS) |
 | `SMTP_SECURE` | `false` for 587, `true` for 465 |
-| `SMTP_USER` / `SMTP_PASS` | Provider credentials / API key |
-| `MAIL_FROM` | `"Qbits Convert <no-reply@yourdomain.com>"` (domain must be verified with SPF/DKIM) |
+| `SMTP_USER` / `SMTP_PASS` | Gmail address and App Password |
+| `MAIL_FROM` | `"Qbits Convert <info@qbitslabs.com>"` |
 | `SUPPORT_EMAIL` | Shown in email footers |
 
-`SMTP_HOST` is mandatory in production. In development without SMTP the server
-logs that an email was *not* sent (the OTP itself is never logged).
+In development with neither transport configured, the server logs that an
+email was not sent. The subject, body, and OTP are never logged.
 
 ## Configuration highlights
 

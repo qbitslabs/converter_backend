@@ -67,6 +67,21 @@ const schema = z
     SMTP_PASS: z.string().default(""),
     MAIL_FROM: z.string().default("Qbits Convert <no-reply@localhost>"),
     SUPPORT_EMAIL: z.string().default(""),
+
+    MAILER_URL: z
+      .string()
+      .default("")
+      .transform((value) => value.trim().replace(/\/+$/, ""))
+      .refine((value) => {
+        if (!value) return true;
+        try {
+          const url = new URL(value);
+          return url.protocol === "http:" || url.protocol === "https:";
+        } catch {
+          return false;
+        }
+      }, "must be an absolute http(s) URL"),
+    MAILER_API_KEY: z.string().default(""),
   })
   .superRefine((env, ctx) => {
     const staleSeconds = env.DEVICE_STALE_AFTER_HOURS * 3600;
@@ -77,8 +92,17 @@ const schema = z
         message: "must be at least 3x HEARTBEAT_INTERVAL_SECONDS so a single missed heartbeat never releases a slot",
       });
     }
-    if (env.NODE_ENV === "production" && !env.SMTP_HOST) {
-      ctx.addIssue({ code: "custom", path: ["SMTP_HOST"], message: "is required in production" });
+    if (env.NODE_ENV === "production") {
+      if (!env.MAILER_URL) {
+        ctx.addIssue({ code: "custom", path: ["MAILER_URL"], message: "is required in production" });
+      }
+      if (env.MAILER_API_KEY.length < 16) {
+        ctx.addIssue({ code: "custom", path: ["MAILER_API_KEY"], message: "must be at least 16 characters in production" });
+      }
+    } else if (env.MAILER_API_KEY && !env.MAILER_URL) {
+      ctx.addIssue({ code: "custom", path: ["MAILER_URL"], message: "is required when MAILER_API_KEY is set" });
+    } else if (env.MAILER_URL && env.MAILER_API_KEY && env.MAILER_API_KEY.length < 16) {
+      ctx.addIssue({ code: "custom", path: ["MAILER_API_KEY"], message: "must be at least 16 characters" });
     }
   });
 
@@ -149,6 +173,12 @@ export const config = {
     pass: env.SMTP_PASS,
     from: env.MAIL_FROM,
     supportEmail: env.SUPPORT_EMAIL,
+  },
+
+  /** Remote Vercel mailer. Active only when both values are set. SMTP is the local fallback. */
+  mailer: {
+    url: env.MAILER_URL,
+    apiKey: env.MAILER_API_KEY,
   },
 } as const;
 

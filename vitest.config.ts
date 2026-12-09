@@ -20,6 +20,8 @@ export default defineConfig({
       DEVICE_ID_PEPPER: "test-device-pepper-0123456789abcdefghijklmnop",
       CORS_ORIGINS: "http://localhost:5173",
       SMTP_HOST: "",
+      MAILER_URL: "",
+      MAILER_API_KEY: "",
       HEARTBEAT_INTERVAL_SECONDS: "900",
       DEVICE_STALE_AFTER_HOURS: "168",
       STALE_SWEEP_INTERVAL_SECONDS: "0",
