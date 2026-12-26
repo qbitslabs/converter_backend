@@ -10,6 +10,7 @@ import { otpEmail } from "../lib/emailTemplates.js";
 import { AppError, ErrorCode } from "../lib/errors.js";
 import { getMailer } from "../lib/mailer.js";
 import { ineligibilityReason, isLicenseEligible } from "./users.js";
+import { entitlementPayload } from "./entitlements.js";
 
 export const requestOtpSchema = z
   .object({
@@ -246,8 +247,7 @@ export async function verifyOtp(input: z.infer<typeof verifyOtpSchema>, ip: stri
       expiresInSeconds: config.otp.authTokenTtlSeconds,
       purpose: otp.purpose,
       user: { name: user.name, email: user.email },
-      license: { status: user.licenseStatus, eligible: true },
-      devices: { active: activeDevices, max: user.maxDevices },
+      ...entitlementPayload(user, activeDevices),
     };
   }
 
@@ -304,7 +304,6 @@ export async function verifyOtp(input: z.infer<typeof verifyOtpSchema>, ip: stri
     expiresInSeconds: config.otp.authTokenTtlSeconds,
     purpose: otp.purpose,
     user: { name: user.name, email: user.email },
-    license: { status: user.licenseStatus, eligible: true },
-    devices: { active: activeDevices, max: user.maxDevices },
+    ...entitlementPayload(user, activeDevices),
   };
 }

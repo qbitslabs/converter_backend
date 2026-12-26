@@ -18,6 +18,7 @@ export const relaxedLimits: RateLimitSettings = {
   licenseApi: relaxed,
   recovery: relaxed,
   publicRegister: relaxed,
+  publicCheckout: relaxed,
 };
 
 export const mailer = new MemoryMailer();
@@ -29,7 +30,7 @@ export function makeApp(limits: Partial<RateLimitSettings> = relaxedLimits) {
 
 export async function resetDb() {
   await prisma.$executeRawUnsafe(
-    `TRUNCATE "Invoice", "Payment", "AuditLog", "DeviceSession", "Device", "DeviceChallenge", "Otp", "SignupCode", "User", "AdminSession", "Admin" RESTART IDENTITY CASCADE`,
+    `TRUNCATE "Invoice", "Payment", "CheckoutOrder", "AuditLog", "DeviceSession", "Device", "DeviceChallenge", "Otp", "SignupCode", "User", "AdminSession", "Admin" RESTART IDENTITY CASCADE`,
   );
   decoyTracker.reset();
   mailer.clear();
@@ -55,6 +56,7 @@ export async function adminAgent(app: ReturnType<typeof makeApp>) {
 let seq = 0;
 export async function createCustomer(overrides: Partial<Prisma.UserCreateInput> = {}) {
   seq++;
+  const paymentDone = overrides.paymentDone ?? true;
   return prisma.user.create({
     data: {
       name: `Customer ${seq}`,
@@ -65,6 +67,11 @@ export async function createCustomer(overrides: Partial<Prisma.UserCreateInput> 
       paymentDone: true,
       paymentValue: "499.00",
       licenseStatus: "ACTIVE",
+      maxDevices: 2,
+      moduleCore: Boolean(paymentDone),
+      moduleImage: Boolean(paymentDone),
+      modulePdf: Boolean(paymentDone),
+      moduleDocument: Boolean(paymentDone),
       ...overrides,
     },
   });

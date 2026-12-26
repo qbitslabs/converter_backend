@@ -1,4 +1,4 @@
-import { Prisma, type User, type Device, LicenseStatus } from "@prisma/client";
+import { Prisma, type User, type Device } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../db.js";
 import { audit } from "../lib/audit.js";
@@ -7,6 +7,9 @@ import { maskDeviceIdHash, normaliseEmail } from "../lib/crypto.js";
 import { recordManualPayment, serializePayment, transactionIdSchema } from "./payments.js";
 import { consumeSignupCode } from "./signupCode.js";
 import { createInvoice, deliverInvoice } from "./invoices.js";
+import { INCLUDED_DEVICES, isLicenseEligible, ineligibilityReason, parseModuleList, storedModules, type PurchaseGrant } from "./entitlements.js";
+
+export { isLicenseEligible, ineligibilityReason };
 
 // ---------------------------------------------------------------------------
 // Validation
@@ -69,7 +72,8 @@ export const createUserSchema = z
     transactionId: transactionIdSchema.nullish(),
     licenseStatus: z.enum(["ACTIVE", "SUSPENDED", "EXPIRED"]).optional(),
     authorizeUnpaid: z.boolean().default(false),
-    maxDevices: deviceLimit.default(2),
+    maxDevices: deviceLimit.default(INCLUDED_DEVICES),
+    modules: z.array(z.enum(["full", "core", "image", "pdf", "document", "media", "music", "video"])).max(8).optional(),
     otp: z.string().trim().regex(/^\d{6}$/, "Enter the 6-digit code from the email"),
   })
   .strict()
@@ -77,6 +81,12 @@ export const createUserSchema = z
   .superRefine((v, ctx) => {
     if (v.transactionId && !v.paymentDone) {
       ctx.addIssue({ code: "custom", path: ["transactionId"], message: "A transaction ID can only be recorded for a paid user" });
+    }
+    if (v.modules && !v.paymentDone) {
+      ctx.addIssue({ code: "custom", path: ["modules"], message: "Modules can be recorded only for a paid user" });
+    }
+    if (v.modules && new Set(v.modules).size !== v.modules.length) {
+      ctx.addIssue({ code: "custom", path: ["modules"], message: "Each module can be selected only once" });
     }
   });
 
@@ -121,16 +131,6 @@ export const deleteSchema = z.object({ confirmEmail: z.string().trim().min(1) })
 // Serialisation
 // ---------------------------------------------------------------------------
 
-export function isLicenseEligible(user: Pick<User, "licenseStatus" | "paymentDone" | "allowUnpaidActivation">): boolean {
-  return user.licenseStatus === LicenseStatus.ACTIVE && (user.paymentDone || user.allowUnpaidActivation);
-}
-
-export function ineligibilityReason(user: Pick<User, "licenseStatus" | "paymentDone" | "allowUnpaidActivation">): string | null {
-  if (user.licenseStatus !== LicenseStatus.ACTIVE) return `LICENSE_${user.licenseStatus}`;
-  if (!user.paymentDone && !user.allowUnpaidActivation) return "PAYMENT_REQUIRED";
-  return null;
-}
-
 export function serializeUser(user: User, activeDevices?: number) {
   return {
     id: user.id,
@@ -148,12 +148,16 @@ export function serializeUser(user: User, activeDevices?: number) {
     allowUnpaidActivation: user.allowUnpaidActivation,
     licenseStatusUpdatedAt: user.licenseStatusUpdatedAt,
     licenseEligible: isLicenseEligible(user),
+    licenseExpiresAt: user.licenseExpiresAt,
     maxDevices: user.maxDevices,
+    extraDevices: user.extraDevices,
+    modules: storedModules(user),
     ...(activeDevices !== undefined ? { activeDevices } : {}),
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
   };
 }
+
 
 export function serializeDevice(d: Device) {
   return {
@@ -313,11 +317,26 @@ function rethrowUniqueEmail(err: unknown): never {
   throw err;
 }
 
+function createPurchaseGrant(input: z.infer<typeof createUserSchema>): PurchaseGrant {
+  const extraDevices = Math.max(0, input.maxDevices - INCLUDED_DEVICES);
+  if (!input.paymentDone) {
+    return { core: false, image: false, pdf: false, document: false, music: false, video: false, extraDevices: 0 };
+  }
+  const flags = input.modules
+    ? parseModuleList(input.modules)
+    : { core: true, image: true, pdf: true, document: true, music: false, video: false };
+  if (!flags.image && !flags.pdf && !flags.document && !flags.music && !flags.video) {
+    throw new AppError(409, ErrorCode.CONFLICT, "A paid license needs at least one of Image, PDF, Document, Music, or Video");
+  }
+  return { ...flags, extraDevices };
+}
+
 export async function createUser(input: z.infer<typeof createUserSchema>, adminId: string, ip: string | null) {
   const licenseStatus = input.licenseStatus ?? (input.paymentDone ? "ACTIVE" : "SUSPENDED");
   if (licenseStatus === "ACTIVE" && !input.paymentDone && !input.authorizeUnpaid) {
     throw new AppError(409, ErrorCode.PAYMENT_REQUIRED, "Unpaid users cannot be activated without explicit authorisation");
   }
+  const grant = createPurchaseGrant(input);
   const now = new Date();
   let invoiceId: string | null = null;
   let created: Awaited<ReturnType<typeof serializeUser>>;
@@ -339,6 +358,13 @@ export async function createUser(input: z.infer<typeof createUserSchema>, adminI
           allowUnpaidActivation: licenseStatus === "ACTIVE" && !input.paymentDone && input.authorizeUnpaid,
           licenseStatusUpdatedAt: now,
           maxDevices: input.maxDevices,
+          extraDevices: Math.max(0, input.maxDevices - INCLUDED_DEVICES),
+          moduleCore: grant.core,
+          moduleImage: grant.image,
+          modulePdf: grant.pdf,
+          moduleDocument: grant.document,
+          moduleMusic: grant.music,
+          moduleVideo: grant.video,
         },
       });
       if (input.paymentDone) {
@@ -349,6 +375,18 @@ export async function createUser(input: z.infer<typeof createUserSchema>, adminI
           transactionId: input.transactionId ?? null,
           note: "Recorded when the user was created",
           adminId,
+        });
+        await tx.payment.update({
+          where: { id: payment.id },
+          data: {
+            grantCore: grant.image && grant.pdf && grant.document,
+            grantImage: grant.image,
+            grantPdf: grant.pdf,
+            grantDocument: grant.document,
+            grantMusic: grant.music,
+            grantVideo: grant.video,
+            extraDevices: grant.extraDevices,
+          },
         });
         invoiceId = await createInvoice(tx, payment.id);
       }
@@ -452,7 +490,9 @@ export async function updateUser(id: string, input: z.infer<typeof updateUserSch
     phone: input.phone,
     email: input.email,
     userType: input.userType,
-    ...(input.maxDevices !== undefined ? { maxDevices: input.maxDevices } : {}),
+    ...(input.maxDevices !== undefined
+      ? { maxDevices: input.maxDevices, extraDevices: Math.max(0, input.maxDevices - INCLUDED_DEVICES) }
+      : {}),
     ...typeFields(input),
   };
   const changes: Record<string, { from: unknown; to: unknown }> = {};
@@ -487,6 +527,16 @@ export async function updatePayment(id: string, input: z.infer<typeof paymentSch
     if (input.paymentDone && (!existing.paymentDone || newTransaction)) {
       const amount = existing.paymentDone ? Prisma.Decimal.max(0, newValue.sub(existing.paymentValue)) : newValue;
       const payment = await recordManualPayment(tx, { userId: id, email: existing.email, amount, transactionId, note: input.note, adminId });
+      await tx.payment.update({
+        where: { id: payment.id },
+        data: {
+          grantCore: !existing.moduleImage || !existing.modulePdf || !existing.moduleDocument,
+          grantImage: !existing.moduleImage,
+          grantPdf: !existing.modulePdf,
+          grantDocument: !existing.moduleDocument,
+          extraDevices: 0,
+        },
+      });
       invoiceId = await createInvoice(tx, payment.id);
     }
 
@@ -498,7 +548,9 @@ export async function updatePayment(id: string, input: z.infer<typeof paymentSch
         paymentUpdatedAt: new Date(),
         paymentTransactionId: input.paymentDone ? (transactionId ?? existing.paymentTransactionId) : null,
         // Once paid, the unpaid override is no longer needed.
-        ...(input.paymentDone ? { allowUnpaidActivation: false } : {}),
+        ...(input.paymentDone
+          ? { allowUnpaidActivation: false, moduleCore: true, moduleImage: true, modulePdf: true, moduleDocument: true }
+          : { moduleCore: false, moduleImage: false, modulePdf: false, moduleDocument: false, moduleMusic: false, moduleVideo: false }),
       },
     });
     await audit(
@@ -608,5 +660,63 @@ export async function deleteUser(id: string, input: z.infer<typeof deleteSchema>
       tx,
     );
     await tx.user.delete({ where: { id } });
+  });
+}
+
+export const modulesSchema = z
+  .object({
+    core: z.boolean().optional(),
+    image: z.boolean().optional(),
+    pdf: z.boolean().optional(),
+    document: z.boolean().optional(),
+    music: z.boolean(),
+    video: z.boolean(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.core === undefined && value.image === undefined && value.pdf === undefined && value.document === undefined) {
+      ctx.addIssue({ code: "custom", path: ["core"], message: "Provide Core or at least one of Image, PDF, or Document" });
+    }
+  });
+
+/** Admin removal or restoration of purchased modules. Takes effect on the next license check. */
+export async function updateModules(id: string, input: z.infer<typeof modulesSchema>, adminId: string, ip: string | null) {
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.user.findUnique({ where: { id } });
+    if (!existing) throw notFound("User not found");
+    const suiteFlagsProvided = input.image !== undefined || input.pdf !== undefined || input.document !== undefined;
+    const image = suiteFlagsProvided ? (input.image ?? existing.moduleImage) : (input.core ?? existing.moduleCore);
+    const pdf = suiteFlagsProvided ? (input.pdf ?? existing.modulePdf) : (input.core ?? existing.moduleCore);
+    const document = suiteFlagsProvided ? (input.document ?? existing.moduleDocument) : (input.core ?? existing.moduleCore);
+    const core = image || pdf || document;
+    const user = await tx.user.update({
+      where: { id },
+      data: {
+        moduleImage: image,
+        modulePdf: pdf,
+        moduleDocument: document,
+        moduleCore: core,
+        moduleMusic: input.music,
+        moduleVideo: input.video,
+      },
+    });
+    await audit(
+      {
+        action: "USER_UPDATED",
+        actorType: "ADMIN",
+        adminId,
+        userId: id,
+        ip,
+        metadata: {
+          modules: {
+            from: storedModules(existing),
+            to: storedModules(user),
+          },
+        },
+      },
+      tx,
+    );
+    const activeDevices = await tx.device.count({ where: { userId: id, status: "ACTIVE" } });
+    return serializeUser(user, activeDevices);
   });
 }

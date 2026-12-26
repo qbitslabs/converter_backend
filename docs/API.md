@@ -148,6 +148,21 @@ ID is entered. Re-using an existing transaction ID → `409 TRANSACTION_EXISTS`.
 
 ---
 
+`license` on status, heartbeat, activate, replace, and reset-pc includes `status`, `eligible`, and `expiresAt` (ISO timestamp or `null` for lifetime). `modules` is always `{ core, image, pdf, document, music, video }`. `core` is true when Image, PDF, or Document is true. A module that is not purchased, refunded, or removed is `false`. Device counts stay on `devices.active` and `devices.max`.
+
+## Website store (`/api/public`)
+
+| Method | Path | Body | Result |
+| --- | --- | --- | --- |
+| GET | `/public/products` | – | Catalog: Full pack ₹6,499, Core bundle ₹3,999, Image/PDF/Document/Music/Video ₹1,500 each, Music & Video bundle ₹2,499, 1 included device, extra device ₹500 |
+| POST | `/public/checkout` | `{ name, phone, email, modules: ["core"\|"image"\|"pdf"\|"document"\|"music"\|"video"], extraDevices }` | Creates a pending order. `"core"` grants Image, PDF, and Document. Music and Video can be bought on their own. Extra devices require a Core suite in this checkout or already active |
+| GET | `/public/checkout/:id` | – | Order status and the license modules after payment capture |
+| POST | `/public/account/request-otp` | `{ email }` | Same license email used by desktop OTP sign-in |
+| POST | `/public/account/verify-otp` | `{ email, otp }` | `{ accountToken, account }` with modules, license status, and devices |
+| GET | `/public/account` | `Authorization: Bearer <accountToken>` | Current entitlements from the database |
+
+A successful Razorpay webhook writes the purchased modules and extra-device allowance before the customer can use them. The website must refresh entitlements from these endpoints after payment.
+
 ## Public sign-up API (`/api/public`) — for the website form
 
 ### `POST /api/public/register`
@@ -224,11 +239,11 @@ The server stores only `HMAC-SHA256(DEVICE_ID_PEPPER, deviceId)` and the public 
 | Method | Path | Body | Result |
 | --- | --- | --- | --- |
 | POST | `/license/request-otp` | `{ email, purpose?: "LOGIN"\|"RECOVERY" }` | Registered email: generic message + `expiresInSeconds`, `resendAfterSeconds`. Unknown email: `404 LICENSE_NOT_REGISTERED` and no code is sent |
-| POST | `/license/verify-otp` | `{ email, otp }` | `{ authToken, expiresInSeconds (600), purpose, user, license, devices: { active, max } }` |
+| POST | `/license/verify-otp` | `{ email, otp }` | `{ authToken, expiresInSeconds (600), purpose, user, license, devices: { active, max }, modules }` |
 | POST | `/license/challenge` | `{ action: "ACTIVATE"\|"REPLACE"\|"HEARTBEAT"\|"STATUS"\|"LOGOUT" }` | `201 { challengeId, nonce, action, expiresAt, signingFormat }` |
-| POST | `/license/activate-device` | `{ authToken, deviceId, publicKey, deviceName, platform, challengeId, signature }` | `{ sessionToken, sessionExpiresAt, heartbeatIntervalSeconds, device, license, devices }` |
-| POST | `/license/heartbeat` | `{ sessionToken, deviceId, challengeId, signature }` | `{ sessionExpiresAt, nextHeartbeatInSeconds, license, device, devices }` |
-| POST | `/license/status` | same as heartbeat | `{ licensed, reason, license, user, device, devices, sessionExpiresAt, heartbeatIntervalSeconds }` |
+| POST | `/license/activate-device` | `{ authToken, deviceId, publicKey, deviceName, platform, challengeId, signature }` | `{ sessionToken, sessionExpiresAt, heartbeatIntervalSeconds, device, license, devices, modules }` |
+| POST | `/license/heartbeat` | `{ sessionToken, deviceId, challengeId, signature }` | `{ sessionExpiresAt, nextHeartbeatInSeconds, license, device, devices, modules }` |
+| POST | `/license/status` | same as heartbeat | `{ licensed, reason, license, user, device, devices, modules, sessionExpiresAt, heartbeatIntervalSeconds }` |
 | POST | `/license/logout` | same as heartbeat | `{ loggedOut: true, devices }` — slot released immediately |
 | POST | `/license/recover-device` | `{ authToken }` | `{ devices: [{ id, deviceName, platform, maskedDeviceId, activatedAt, lastSeenAt }], activeDevices, maxDevices, canActivateWithoutReplacement, replacementsRemaining, requiresSupport }` |
 | POST | `/license/replace-device` | `{ authToken, replaceDeviceId, deviceId, publicKey, deviceName, platform, challengeId, signature }` | Same as activation + `replacedDevice` |

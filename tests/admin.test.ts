@@ -129,7 +129,7 @@ describe("user management", () => {
       paymentValue: "799.00",
       licenseStatus: "ACTIVE",
       activeDevices: 0,
-      maxDevices: 2,
+      maxDevices: 1,
     });
 
     const e = await agent.post("/api/admin/users").set(XHR).send(await withSignupOtp(agent, employee));

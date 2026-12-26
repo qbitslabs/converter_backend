@@ -10,6 +10,7 @@ import { AppError, ErrorCode, notFound } from "../lib/errors.js";
 import { getMailer } from "../lib/mailer.js";
 import { verifyAuthToken } from "./otp.js";
 import { ineligibilityReason, isLicenseEligible, serializeDevice } from "./users.js";
+import { entitlementPayload } from "./entitlements.js";
 
 // ---------------------------------------------------------------------------
 // Request schemas (API contract for the desktop app)
@@ -192,8 +193,7 @@ function sessionPayload(sessionToken: string, session: DeviceSession, device: De
     sessionExpiresAt: session.expiresAt,
     heartbeatIntervalSeconds: config.devices.heartbeatIntervalSeconds,
     device: { id: device.id, deviceName: device.deviceName, platform: device.platform, status: device.status },
-    license: { status: user.licenseStatus, eligible: isLicenseEligible(user) },
-    devices: { active: activeCount, max: user.maxDevices },
+    ...entitlementPayload(user, activeCount),
   };
 }
 
@@ -476,9 +476,8 @@ export async function heartbeat(input: z.infer<typeof sessionActionSchema>) {
   return {
     sessionExpiresAt: session.expiresAt,
     nextHeartbeatInSeconds: config.devices.heartbeatIntervalSeconds,
-    license: { status: user.licenseStatus, eligible: true },
+    ...entitlementPayload(user, activeCount),
     device: { id: device.id, status: device.status, lastSeenAt: device.lastSeenAt },
-    devices: { active: activeCount, max: user.maxDevices },
   };
 }
 
@@ -487,10 +486,9 @@ export async function licenseStatus(input: z.infer<typeof sessionActionSchema>) 
   return {
     licensed: isLicenseEligible(user),
     reason: ineligibilityReason(user),
-    license: { status: user.licenseStatus, paymentDone: user.paymentDone },
+    ...entitlementPayload(user, activeCount),
     user: { name: user.name, email: user.email },
     device: { id: device.id, deviceName: device.deviceName, platform: device.platform, status: device.status, lastSeenAt: device.lastSeenAt },
-    devices: { active: activeCount, max: user.maxDevices },
     sessionExpiresAt: session.expiresAt,
     heartbeatIntervalSeconds: config.devices.heartbeatIntervalSeconds,
   };

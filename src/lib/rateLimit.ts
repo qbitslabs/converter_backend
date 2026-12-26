@@ -15,6 +15,7 @@ export interface RateLimitSettings {
   licenseApi: LimitSpec;
   recovery: LimitSpec;
   publicRegister: LimitSpec;
+  publicCheckout: LimitSpec;
 }
 
 export const defaultRateLimits: RateLimitSettings = {
@@ -25,6 +26,7 @@ export const defaultRateLimits: RateLimitSettings = {
   licenseApi: { windowMs: 60_000, limit: 120 },
   recovery: { windowMs: 60 * 60_000, limit: 10 },
   publicRegister: { windowMs: 60 * 60_000, limit: 10 },
+  publicCheckout: { windowMs: 60 * 60_000, limit: 20 },
 };
 
 export function makeLimiter(spec: LimitSpec, keyFn?: (req: Request) => string) {

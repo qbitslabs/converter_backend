@@ -157,6 +157,12 @@ export function adminRouter(limits: RateLimitSettings): Router {
     ok(res, { user: await users.updatePayment(id, input, req.admin!.id, clientIp(req)) });
   });
 
+  router.patch("/users/:id/modules", async (req, res) => {
+    const id = validate(uuidParam, routeParam(req, "id"));
+    const input = validate(users.modulesSchema, req.body);
+    ok(res, { user: await users.updateModules(id, input, req.admin!.id, clientIp(req)) });
+  });
+
   router.get("/users/:id/devices", async (req, res) => {
     const id = validate(uuidParam, routeParam(req, "id"));
     ok(res, await users.getUserDevices(id));

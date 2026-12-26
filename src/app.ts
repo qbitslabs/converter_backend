@@ -49,8 +49,8 @@ export function createApp(options: AppOptions = {}) {
     cors({
       origin: (origin, cb) => cb(null, config.publicForm.origins.length === 0 || !origin || config.publicForm.origins.includes(origin)),
       credentials: false,
-      methods: ["POST"],
-      allowedHeaders: ["Content-Type"],
+      methods: ["GET", "POST"],
+      allowedHeaders: ["Content-Type", "Authorization"],
       maxAge: 600,
     }),
   );

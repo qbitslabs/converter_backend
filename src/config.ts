@@ -33,6 +33,8 @@ const schema = z
       }, "must be a valid IANA time zone"),
 
     RAZORPAY_WEBHOOK_SECRET: z.string().default(""),
+    RAZORPAY_KEY_ID: z.string().default(""),
+    RAZORPAY_KEY_SECRET: z.string().default(""),
     RAZORPAY_AUTO_ACTIVATE: z
       .enum(["true", "false", "1", "0"])
       .default("true")
@@ -139,6 +141,8 @@ export const config = {
 
   razorpay: {
     webhookSecret: env.RAZORPAY_WEBHOOK_SECRET,
+    keyId: env.RAZORPAY_KEY_ID,
+    keySecret: env.RAZORPAY_KEY_SECRET,
     autoActivate: env.RAZORPAY_AUTO_ACTIVATE,
   },
 

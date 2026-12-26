@@ -7,6 +7,7 @@ import { prisma, type Tx } from "../db.js";
 import { audit } from "../lib/audit.js";
 import { normaliseEmail, safeEqualHex } from "../lib/crypto.js";
 import { AppError, ErrorCode, notFound } from "../lib/errors.js";
+import { applyPurchaseGrant, parseModuleList, recomputeEntitlements, selectionAmount, type PurchaseGrant } from "./entitlements.js";
 
 // ---------------------------------------------------------------------------
 // Shared
@@ -83,6 +84,15 @@ async function applyCapturedToUser(tx: Tx, userId: string, payment: Payment, act
       allowUnpaidActivation: false,
       ...(activate ? { licenseStatus: "ACTIVE", licenseStatusUpdatedAt: now } : {}),
     },
+  });
+  await applyPurchaseGrant(tx, userId, {
+    core: payment.grantCore,
+    image: payment.grantImage,
+    pdf: payment.grantPdf,
+    document: payment.grantDocument,
+    music: payment.grantMusic,
+    video: payment.grantVideo,
+    extraDevices: payment.extraDevices,
   });
   await audit(
     {
@@ -227,6 +237,53 @@ function paymentData(p: RzPayment, userId: string | null, status: "CAPTURED" | "
   };
 }
 
+async function resolveGrant(tx: Tx, p: RzPayment, userId: string | null): Promise<PurchaseGrant & { checkoutOrderId: string | null }> {
+  if (p.order_id) {
+    const order = await tx.checkoutOrder.findUnique({ where: { razorpayOrderId: p.order_id } });
+    if (order) {
+      if (!paise(p.amount).eq(order.amount)) {
+        throw new AppError(400, ErrorCode.VALIDATION_ERROR, "Paid amount does not match the checkout order");
+      }
+      return {
+        core: order.grantCore,
+        image: order.grantImage,
+        pdf: order.grantPdf,
+        document: order.grantDocument,
+        music: order.grantMusic,
+        video: order.grantVideo,
+        extraDevices: order.extraDevices,
+        checkoutOrderId: order.id,
+      };
+    }
+  }
+
+  const notes = p.notes && !Array.isArray(p.notes) ? p.notes : null;
+  const listed = parseModuleList(notes?.modules ?? notes?.module);
+  const extraRaw = notes?.extra_devices ?? notes?.extraDevices;
+  const extraDevices = Math.max(0, Number.parseInt(String(extraRaw ?? "0"), 10) || 0);
+  if (listed.core || listed.music || listed.video || extraDevices > 0) {
+    const grant = { ...listed, extraDevices };
+    if (!selectionAmount(notes?.modules ?? notes?.module, extraDevices).eq(paise(p.amount))) {
+      throw new AppError(400, ErrorCode.VALIDATION_ERROR, "Paid amount does not match the selected products");
+    }
+    return { ...grant, checkoutOrderId: null };
+  }
+
+  // Legacy payments without product notes grant the original Core suites.
+  const user = userId ? await tx.user.findUnique({ where: { id: userId } }) : null;
+  const grantCore = !user?.moduleImage || !user?.modulePdf || !user?.moduleDocument;
+  return {
+    core: grantCore,
+    image: !user?.moduleImage,
+    pdf: !user?.modulePdf,
+    document: !user?.moduleDocument,
+    music: false,
+    video: false,
+    extraDevices: 0,
+    checkoutOrderId: null,
+  };
+}
+
 export type WebhookResult = "applied" | "unmatched" | "duplicate" | "failed_recorded" | "refunded" | "partial_refund" | "ignored";
 
 async function onCaptured(p: RzPayment, ip: string | null): Promise<WebhookResult> {
@@ -236,10 +293,24 @@ async function onCaptured(p: RzPayment, ip: string | null): Promise<WebhookResul
       const existing = await tx.payment.findUnique({ where: { transactionId: p.id } });
       if (existing && existing.status !== "FAILED") return "duplicate" as const;
       const user = await matchUser(tx, p);
-      const data = paymentData(p, user?.id ?? null, "CAPTURED");
+      const grant = await resolveGrant(tx, p, user?.id ?? null);
+      const data = {
+        ...paymentData(p, user?.id ?? null, "CAPTURED"),
+        grantCore: grant.core,
+        grantImage: grant.image,
+        grantPdf: grant.pdf,
+        grantDocument: grant.document,
+        grantMusic: grant.music,
+        grantVideo: grant.video,
+        extraDevices: grant.extraDevices,
+        checkoutOrderId: grant.checkoutOrderId,
+      };
       const payment = existing
         ? await tx.payment.update({ where: { id: existing.id }, data })
         : await tx.payment.create({ data });
+      if (grant.checkoutOrderId) {
+        await tx.checkoutOrder.update({ where: { id: grant.checkoutOrderId }, data: { status: "PAID" } });
+      }
       if (user) {
         await applyCapturedToUser(tx, user.id, payment, { actorType: "SYSTEM", adminId: null, ip }, config.razorpay.autoActivate);
         invoiceId = await createInvoice(tx, payment.id);
@@ -318,6 +389,7 @@ async function onRefund(paymentId: string, refundAmountPaise: number, totalRefun
         where: { id: user.id },
         data: { paymentValue: remaining, paymentDone: stillPaid, paymentUpdatedAt: new Date() },
       });
+      await recomputeEntitlements(tx, user.id);
       to = { paymentDone: stillPaid, paymentValue: remaining.toFixed(2) };
     }
     await audit(
@@ -440,7 +512,19 @@ export async function assignPayment(paymentId: string, input: z.infer<typeof ass
       { action: "PAYMENT_ASSIGNED", actorType: "ADMIN", adminId, userId: user.id, ip, metadata: { transactionId: row.transactionId, amount: row.amount.toFixed(2), email: user.email } },
       tx,
     );
-    await applyCapturedToUser(tx, user.id, row, { actorType: "ADMIN", adminId, ip }, config.razorpay.autoActivate);
+    if (!row.grantCore && !row.grantImage && !row.grantPdf && !row.grantDocument && !row.grantMusic && !row.grantVideo && row.extraDevices === 0) {
+      await tx.payment.update({
+        where: { id: row.id },
+        data: {
+          grantCore: !user.moduleImage || !user.modulePdf || !user.moduleDocument,
+          grantImage: !user.moduleImage,
+          grantPdf: !user.modulePdf,
+          grantDocument: !user.moduleDocument,
+        },
+      });
+    }
+    const granted = await tx.payment.findUniqueOrThrow({ where: { id: paymentId } });
+    await applyCapturedToUser(tx, user.id, granted, { actorType: "ADMIN", adminId, ip }, config.razorpay.autoActivate);
     invoiceId = await createInvoice(tx, row.id);
     return serializePayment(await tx.payment.findUniqueOrThrow({ where: { id: paymentId }, include: paymentInclude }));
   });
