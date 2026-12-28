@@ -9,7 +9,7 @@ import { generateOtp, hashOtp, hmac, normaliseEmail, safeEqualHex } from "../lib
 import { otpEmail } from "../lib/emailTemplates.js";
 import { AppError, ErrorCode } from "../lib/errors.js";
 import { getMailer } from "../lib/mailer.js";
-import { ineligibilityReason, isLicenseEligible } from "./users.js";
+import { findUserByLoginEmail, ineligibilityReason, isLicenseEligible } from "./users.js";
 import { entitlementPayload } from "./entitlements.js";
 
 export const requestOtpSchema = z
@@ -111,7 +111,7 @@ export async function requestOtp(input: z.infer<typeof requestOtpSchema>, ip: st
     resendAfterSeconds: Math.floor(config.otp.resendCooldownMs / 1000),
   };
 
-  const user = await prisma.user.findUnique({ where: { email: input.email } });
+  const user = await findUserByLoginEmail(input.email);
   if (!user) {
     throw new AppError(404, ErrorCode.LICENSE_NOT_REGISTERED, "This email does not have a Qbits Converter license.");
   }
@@ -139,7 +139,7 @@ export async function requestOtp(input: z.infer<typeof requestOtpSchema>, ip: st
       data: {
         id,
         userId: user.id,
-        email: user.email,
+        email: input.email,
         purpose: input.purpose,
         otpHash: hashOtp(id, otp),
         expiresAt: new Date(now + config.otp.ttlMs),
@@ -160,7 +160,7 @@ export async function requestOtp(input: z.infer<typeof requestOtpSchema>, ip: st
 
   // Fire-and-forget so response timing does not depend on SMTP latency (avoids account enumeration).
   getMailer()
-    .send(user.email, otpEmail({ name: user.name, otp, purpose: input.purpose, ttlMinutes: Math.round(config.otp.ttlMs / 60_000) }))
+    .send(input.email, otpEmail({ name: user.name, otp, purpose: input.purpose, ttlMinutes: Math.round(config.otp.ttlMs / 60_000) }))
     .catch((err) => console.error(`[mail] Failed to send OTP email for user ${user.id}:`, err instanceof Error ? err.message : err));
 
   return response;
@@ -210,7 +210,7 @@ export async function verifyAuthToken(token: string): Promise<AuthTokenClaims> {
 
 export async function verifyOtp(input: z.infer<typeof verifyOtpSchema>, ip: string | null) {
   const now = new Date();
-  const user = await prisma.user.findUnique({ where: { email: input.email } });
+  const user = await findUserByLoginEmail(input.email);
 
   if (!user) {
     const result = decoyTracker.verify(input.email, now.getTime());
@@ -226,7 +226,7 @@ export async function verifyOtp(input: z.infer<typeof verifyOtpSchema>, ip: stri
       data: {
         id,
         userId: user.id,
-        email: user.email,
+        email: input.email,
         purpose: latest?.purpose ?? "LOGIN",
         otpHash: hashOtp(id, TEST_OTP),
         expiresAt: new Date(now.getTime() + config.otp.ttlMs),

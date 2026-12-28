@@ -46,7 +46,7 @@ describe("Excel export", () => {
 
     const sheet = await sheetRows(res.body);
     expect(sheet.name).toBe("Users");
-    expect(sheet.header.slice(0, 8)).toEqual(["Name", "Phone", "Email", "Type", "Education / Profession", "Payment", "Amount (INR)", "Transaction ID"]);
+    expect(sheet.header.slice(0, 9)).toEqual(["Name", "Phone", "Email", "Backup email", "Type", "Education / Profession", "Payment", "Amount (INR)", "Transaction ID"]);
     expect(sheet.data).toHaveLength(26);
     const amountCol = sheet.header.indexOf("Amount (INR)");
     expect(typeof sheet.data[1]![amountCol]).toBe("number");

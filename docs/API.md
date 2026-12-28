@@ -58,6 +58,8 @@ to a server-side, revocable session). Every non-GET request must send
 | DELETE | `/admin/users/:id` | `{ confirmEmail }` | `{ deleted: true }` |
 | PATCH | `/admin/users/:id/status` | `{ licenseStatus, authorizeUnpaid?, reason? }` | `{ user }` |
 | PATCH | `/admin/users/:id/payment` | `{ paymentDone, paymentValue, note? }` | `{ user }` |
+| POST | `/admin/users/:id/backup-email-code` | `{ backupEmail }` | `{ email, expiresInSeconds, resendAfterSeconds }` — emails a 6-digit code to the backup address |
+| PATCH | `/admin/users/:id/backup-email` | `{ backupEmail, otp }` (`backupEmail: null` clears it and does not need a code) | `{ user }` — `otp` is the code sent to that backup email. The backup email can then be used for Electron sign-in and recovery. |
 | GET | `/admin/users/:id/devices` | – | `{ devices[], activeDevices, maxDevices }` |
 | POST | `/admin/devices/:id/revoke` | `{ reason? }` | `{ device, activeDevices, maxDevices }` |
 | GET | `/admin/audit-logs` | query: `category` (`admin`, `users`, `payments`, `licenses`, `devices`, `recovery`, `otp`), `actorType` (`ADMIN`/`CUSTOMER`/`SYSTEM`), `search` (customer name/email or admin email; matches deleted users via the logged email), `page`, `pageSize` ≤ 100 | `{ items: [{ id, action, actorType, adminEmail, user, deviceId, ip, metadata, createdAt }], pagination }`, newest first |
@@ -238,7 +240,7 @@ The server stores only `HMAC-SHA256(DEVICE_ID_PEPPER, deviceId)` and the public 
 
 | Method | Path | Body | Result |
 | --- | --- | --- | --- |
-| POST | `/license/request-otp` | `{ email, purpose?: "LOGIN"\|"RECOVERY" }` | Registered email: generic message + `expiresInSeconds`, `resendAfterSeconds`. Unknown email: `404 LICENSE_NOT_REGISTERED` and no code is sent |
+| POST | `/license/request-otp` | `{ email, purpose?: "LOGIN"\|"RECOVERY" }` | License email or backup email: generic message + `expiresInSeconds`, `resendAfterSeconds`. The code is sent to the email in the request. Unknown email: `404 LICENSE_NOT_REGISTERED` and no code is sent |
 | POST | `/license/verify-otp` | `{ email, otp }` | `{ authToken, expiresInSeconds (600), purpose, user, license, devices: { active, max }, modules }` |
 | POST | `/license/challenge` | `{ action: "ACTIVATE"\|"REPLACE"\|"HEARTBEAT"\|"STATUS"\|"LOGOUT" }` | `201 { challengeId, nonce, action, expiresAt, signingFormat }` |
 | POST | `/license/activate-device` | `{ authToken, deviceId, publicKey, deviceName, platform, challengeId, signature }` | `{ sessionToken, sessionExpiresAt, heartbeatIntervalSeconds, device, license, devices, modules }` |

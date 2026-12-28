@@ -10,6 +10,7 @@ import {
   auditActions,
   createAdmin,
   createCustomer,
+  lastOtpFor,
   login,
   mailer,
   makeApp,
@@ -374,5 +375,44 @@ describe("user management", () => {
     // The revoked device's session is dead immediately.
     const hb = await pc.session(app, "heartbeat");
     expect(hb.status).toBe(401);
+  });
+
+  it("adds a backup email from the user record and rejects one already in use", async () => {
+    const agent = await adminAgent(app);
+    const user = await createCustomer({ email: "primary@example.com" });
+    const other = await createCustomer({ email: "other@example.com" });
+
+    const missing = await agent.patch(`/api/admin/users/${user.id}/backup-email`).set(XHR).send({ backupEmail: "Backup@Example.com" });
+    expect(missing.status).toBe(400);
+
+    const sent = await agent.post(`/api/admin/users/${user.id}/backup-email-code`).set(XHR).send({ backupEmail: "Backup@Example.com" });
+    expect(sent.status).toBe(200);
+    expect(mailer.outbox.at(-1)?.to).toBe("backup@example.com");
+
+    const issued = lastOtpFor("backup@example.com");
+    const wrong = await agent
+      .patch(`/api/admin/users/${user.id}/backup-email`)
+      .set(XHR)
+      .send({ backupEmail: "backup@example.com", otp: issued === "000000" ? "000001" : "000000" });
+    expect(wrong.status).toBe(401);
+    expect(wrong.body.error.code).toBe("OTP_INVALID");
+
+    const saved = await agent
+      .patch(`/api/admin/users/${user.id}/backup-email`)
+      .set(XHR)
+      .send({ backupEmail: "backup@example.com", otp: lastOtpFor("backup@example.com") });
+    expect(saved.status).toBe(200);
+    expect(saved.body.data.user.backupEmail).toBe("backup@example.com");
+
+    const taken = await agent.post(`/api/admin/users/${other.id}/backup-email-code`).set(XHR).send({ backupEmail: "backup@example.com" });
+    expect(taken.status).toBe(409);
+    expect(taken.body.error.code).toBe("EMAIL_IN_USE");
+
+    const same = await agent.post(`/api/admin/users/${user.id}/backup-email-code`).set(XHR).send({ backupEmail: "primary@example.com" });
+    expect(same.status).toBe(409);
+
+    const cleared = await agent.patch(`/api/admin/users/${user.id}/backup-email`).set(XHR).send({ backupEmail: null });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.data.user.backupEmail).toBeNull();
   });
 });

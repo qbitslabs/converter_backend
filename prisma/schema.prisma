@@ -144,6 +144,8 @@ model User {
   name           String
   phone          String
   email          String          @unique
+  /// Optional second address. Sign-in and recovery codes can be requested with either email.
+  backupEmail    String?         @unique
   userType       UserType
   educationLevel EducationLevel?
   profession     String?

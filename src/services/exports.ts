@@ -113,6 +113,7 @@ async function exportUsers(query: unknown) {
     { header: "Name", width: 24, value: (u) => u.name },
     { header: "Phone", width: 18, value: (u) => u.phone },
     { header: "Email", width: 30, value: (u) => u.email },
+    { header: "Backup email", width: 30, value: (u) => u.backupEmail },
     { header: "Type", width: 11, value: (u) => title(u.userType) },
     { header: "Education / Profession", width: 24, value: (u) => (u.userType === "STUDENT" ? (u.educationLevel ? EDUCATION[u.educationLevel] : "") : u.userType === "EMPLOYEE" ? u.profession : "") },
     { header: "Payment", width: 10, value: (u) => (u.paymentDone ? "Paid" : "Unpaid") },

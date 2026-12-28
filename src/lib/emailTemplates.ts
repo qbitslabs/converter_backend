@@ -53,6 +53,22 @@ export function signupCodeEmail(params: { otp: string; ttlMinutes: number }): Em
   return { subject, text, html };
 }
 
+export function backupEmailCodeEmail(params: { otp: string; ttlMinutes: number }): EmailContent {
+  const subject = `${params.otp} is your ${BRAND} backup email code`;
+  const intro = "Use this code to confirm this backup email for your Qbits Convert license.";
+  const html = layout(
+    subject,
+    `<p style="margin:0 0 20px;font-size:15px;line-height:22px">${intro}</p>
+     <div style="text-align:center;margin:0 0 20px">
+       <span style="display:inline-block;font-size:32px;letter-spacing:10px;font-weight:700;padding:14px 22px;border-radius:10px;background:#eef2ff;color:#1e1b4b;font-family:Consolas,Menlo,monospace">${params.otp}</span>
+     </div>
+     <p style="margin:0 0 8px;font-size:14px;color:#374151">This code expires in ${params.ttlMinutes} minutes and can be used only once.</p>
+     <p style="margin:0;font-size:14px;color:#6b7280">If you did not expect this email, you can ignore it.</p>`,
+  );
+  const text = `${intro}\n\nYour code: ${params.otp}\n\nIt expires in ${params.ttlMinutes} minutes and can be used only once. If you did not expect this email, ignore it.\n\n- ${BRAND}`;
+  return { subject, text, html };
+}
+
 export function otpEmail(params: { name: string; otp: string; purpose: "LOGIN" | "RECOVERY"; ttlMinutes: number }): EmailContent {
   const recovery = params.purpose === "RECOVERY";
   const subject = recovery

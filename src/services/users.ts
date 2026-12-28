@@ -131,12 +131,29 @@ export const deleteSchema = z.object({ confirmEmail: z.string().trim().min(1) })
 // Serialisation
 // ---------------------------------------------------------------------------
 
+/** Finds a license by the primary email or the backup email. */
+export async function findUserByLoginEmail(email: string) {
+  return prisma.user.findFirst({ where: { OR: [{ email }, { backupEmail: email }] } });
+}
+
+async function assertEmailAvailable(email: string, exceptUserId?: string) {
+  const taken = await prisma.user.findFirst({
+    where: {
+      OR: [{ email }, { backupEmail: email }],
+      ...(exceptUserId ? { id: { not: exceptUserId } } : {}),
+    },
+    select: { id: true },
+  });
+  if (taken) throw new AppError(409, ErrorCode.EMAIL_IN_USE, "A user with this email already exists");
+}
+
 export function serializeUser(user: User, activeDevices?: number) {
   return {
     id: user.id,
     name: user.name,
     phone: user.phone,
     email: user.email,
+    backupEmail: user.backupEmail,
     userType: user.userType,
     educationLevel: user.educationLevel,
     profession: user.profession,
@@ -221,6 +238,7 @@ function userWhere(q: z.infer<typeof listQuerySchema>): Prisma.UserWhereInput {
     where.OR = [
       { name: { contains: q.search, mode: "insensitive" } },
       { email: { contains: q.search, mode: "insensitive" } },
+      { backupEmail: { contains: q.search, mode: "insensitive" } },
       { phone: { contains: q.search } },
       ...(digits.length >= 3 && digits !== q.search ? [{ phone: { contains: digits } }] : []),
     ];
@@ -332,6 +350,7 @@ function createPurchaseGrant(input: z.infer<typeof createUserSchema>): PurchaseG
 }
 
 export async function createUser(input: z.infer<typeof createUserSchema>, adminId: string, ip: string | null) {
+  await assertEmailAvailable(input.email);
   const licenseStatus = input.licenseStatus ?? (input.paymentDone ? "ACTIVE" : "SUSPENDED");
   if (licenseStatus === "ACTIVE" && !input.paymentDone && !input.authorizeUnpaid) {
     throw new AppError(409, ErrorCode.PAYMENT_REQUIRED, "Unpaid users cannot be activated without explicit authorisation");
@@ -433,6 +452,7 @@ export const registerSchema = z
   .superRefine(refineTypeFields);
 
 export async function registerUser(input: z.infer<typeof registerSchema>, ip: string | null) {
+  await assertEmailAvailable(input.email);
   const now = new Date();
   try {
     return await prisma.$transaction(async (tx) => {
@@ -474,6 +494,10 @@ export async function registerUser(input: z.infer<typeof registerSchema>, ip: st
 export async function updateUser(id: string, input: z.infer<typeof updateUserSchema>, adminId: string, ip: string | null) {
   const existing = await prisma.user.findUnique({ where: { id } });
   if (!existing) throw notFound("User not found");
+  if (input.email !== existing.email) await assertEmailAvailable(input.email, id);
+  if (existing.backupEmail && input.email === existing.backupEmail) {
+    throw new AppError(409, ErrorCode.EMAIL_IN_USE, "The license email cannot be the same as the backup email");
+  }
   if (input.maxDevices !== undefined && input.maxDevices < existing.maxDevices) {
     const active = await prisma.device.count({ where: { userId: id, status: "ACTIVE" } });
     if (active > input.maxDevices) {
@@ -719,4 +743,54 @@ export async function updateModules(id: string, input: z.infer<typeof modulesSch
     const activeDevices = await tx.device.count({ where: { userId: id, status: "ACTIVE" } });
     return serializeUser(user, activeDevices);
   });
+}
+
+export const backupEmailSchema = z
+  .object({
+    backupEmail: z.union([z.email("Enter a valid email address").max(254).transform(normaliseEmail), z.null()]),
+    otp: z.string().trim().regex(/^\d{6}$/, "Enter the 6-digit code from the email").optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.backupEmail && !value.otp) {
+      ctx.addIssue({ code: "custom", path: ["otp"], message: "Enter the 6-digit code emailed to the backup address" });
+    }
+  });
+
+/** Add, change, or clear the backup email used for Electron sign-in and recovery. */
+export async function updateBackupEmail(id: string, input: z.infer<typeof backupEmailSchema>, adminId: string, ip: string | null) {
+  const existing = await prisma.user.findUnique({ where: { id } });
+  if (!existing) throw notFound("User not found");
+  const backupEmail = input.backupEmail;
+  if (backupEmail) {
+    if (backupEmail === existing.email) {
+      throw new AppError(409, ErrorCode.EMAIL_IN_USE, "The backup email must be different from the license email");
+    }
+    await assertEmailAvailable(backupEmail, id);
+  }
+  if (backupEmail === existing.backupEmail) {
+    const activeDevices = await prisma.device.count({ where: { userId: id, status: "ACTIVE" } });
+    return serializeUser(existing, activeDevices);
+  }
+  try {
+    return await prisma.$transaction(async (tx) => {
+      if (backupEmail) await consumeSignupCode(tx, backupEmail, input.otp!, adminId, ip, "BACKUP_EMAIL");
+      const user = await tx.user.update({ where: { id }, data: { backupEmail } });
+      await audit(
+        {
+          action: "USER_UPDATED",
+          actorType: "ADMIN",
+          adminId,
+          userId: id,
+          ip,
+          metadata: { changes: { backupEmail: { from: existing.backupEmail, to: backupEmail } } },
+        },
+        tx,
+      );
+      const activeDevices = await tx.device.count({ where: { userId: id, status: "ACTIVE" } });
+      return serializeUser(user, activeDevices);
+    });
+  } catch (err) {
+    rethrowUniqueEmail(err);
+  }
 }

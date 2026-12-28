@@ -85,6 +85,20 @@ describe("OTP request", () => {
     expect((await requestOtp("not-an-email")).status).toBe(400);
     expect((await verifyOtp("a@b.co", "12ab56")).status).toBe(400);
   });
+
+  it("sends the code to a backup email and signs the same license in", async () => {
+    const user = await createCustomer({ backupEmail: "asha.backup@example.com" });
+    const res = await requestOtp("Asha.Backup@Example.com");
+    expect(res.status).toBe(200);
+    expect(mailer.outbox).toHaveLength(1);
+    expect(mailer.outbox[0]!.to).toBe("asha.backup@example.com");
+    const otp = lastOtpFor("asha.backup@example.com");
+    const verified = await verifyOtp("asha.backup@example.com", otp);
+    expect(verified.status).toBe(200);
+    expect(verified.body.data.user).toMatchObject({ email: user.email });
+    expect(verified.body.data.license).toMatchObject({ status: "ACTIVE", eligible: true });
+    expect(verified.body.data.modules).toMatchObject({ core: true, image: true, pdf: true, document: true });
+  });
 });
 
 describe("OTP verification", () => {

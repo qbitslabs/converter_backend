@@ -8,6 +8,7 @@ import { audit } from "../lib/audit.js";
 import { normaliseEmail } from "../lib/crypto.js";
 import { AppError, ErrorCode, notFound } from "../lib/errors.js";
 import { requestOtp, requestOtpSchema, verifyOtp, verifyOtpSchema } from "./otp.js";
+import { findUserByLoginEmail } from "./users.js";
 import {
   CATALOG,
   INCLUDED_DEVICES,
@@ -121,7 +122,7 @@ export function getCatalog() {
 
 export async function startCheckout(input: z.infer<typeof checkoutSchema>, ip: string | null) {
   const wanted = wantedGrant(input);
-  const existing = await prisma.user.findUnique({ where: { email: input.email } });
+  const existing = await findUserByLoginEmail(input.email);
   const grant = newlyGranted(existing, wanted);
   grant.core = grant.image || grant.pdf || grant.document;
   assertPurchaseAllowed(existing, wanted, grant);
@@ -260,7 +261,7 @@ export function verifyAccountToken(token: string): string {
 }
 
 export async function verifyAccountOtp(input: z.infer<typeof verifyOtpSchema>, ip: string | null) {
-  const user = await prisma.user.findUnique({ where: { email: input.email } });
+  const user = await findUserByLoginEmail(input.email);
   if (!user) {
     throw new AppError(404, ErrorCode.LICENSE_NOT_REGISTERED, "No license is registered for this email");
   }

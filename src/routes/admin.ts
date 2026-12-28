@@ -12,7 +12,7 @@ import { ADMIN_COOKIE, adminCookieOptions, requireAdmin, requireCsrfHeader, sign
 import * as users from "../services/users.js";
 import * as payments from "../services/payments.js";
 import { adminRevokeDevice } from "../services/devices.js";
-import { sendSignupCode, sendSignupCodeSchema } from "../services/signupCode.js";
+import { sendBackupEmailCode, sendBackupEmailCodeSchema, sendSignupCode, sendSignupCodeSchema } from "../services/signupCode.js";
 import { getInvoice, listInvoiceSchema, listInvoices, resendInvoice } from "../services/invoices.js";
 import { auditQuerySchema, listAuditLogs } from "../services/auditLogs.js";
 import { exportToExcel } from "../services/exports.js";
@@ -161,6 +161,18 @@ export function adminRouter(limits: RateLimitSettings): Router {
     const id = validate(uuidParam, routeParam(req, "id"));
     const input = validate(users.modulesSchema, req.body);
     ok(res, { user: await users.updateModules(id, input, req.admin!.id, clientIp(req)) });
+  });
+
+  router.post("/users/:id/backup-email-code", async (req, res) => {
+    const id = validate(uuidParam, routeParam(req, "id"));
+    const { backupEmail } = validate(sendBackupEmailCodeSchema, req.body);
+    ok(res, await sendBackupEmailCode(id, backupEmail, req.admin!.id, clientIp(req)));
+  });
+
+  router.patch("/users/:id/backup-email", async (req, res) => {
+    const id = validate(uuidParam, routeParam(req, "id"));
+    const input = validate(users.backupEmailSchema, req.body);
+    ok(res, { user: await users.updateBackupEmail(id, input, req.admin!.id, clientIp(req)) });
   });
 
   router.get("/users/:id/devices", async (req, res) => {

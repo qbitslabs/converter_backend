@@ -214,7 +214,8 @@ async function matchUser(tx: Tx, p: RzPayment) {
   }
   for (const email of [noteString(p, "email", "Email", "customer_email"), p.email]) {
     if (email) {
-      const u = await tx.user.findUnique({ where: { email: normaliseEmail(email) } });
+      const normalised = normaliseEmail(email);
+      const u = await tx.user.findFirst({ where: { OR: [{ email: normalised }, { backupEmail: normalised }] } });
       if (u) return u;
     }
   }
@@ -496,7 +497,7 @@ export const assignSchema = z.object({ email: z.email("Enter a valid email addre
 export async function assignPayment(paymentId: string, input: z.infer<typeof assignSchema>, adminId: string, ip: string | null) {
   let invoiceId: string | null = null;
   const payment = await prisma.$transaction(async (tx) => {
-    const user = await tx.user.findUnique({ where: { email: input.email } });
+    const user = await tx.user.findFirst({ where: { OR: [{ email: input.email }, { backupEmail: input.email }] } });
     if (!user) throw notFound("No customer with this email");
     const claimed = await tx.payment.updateMany({
       where: { id: paymentId, userId: null, status: "CAPTURED" },
